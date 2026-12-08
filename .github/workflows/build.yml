@@ -12,28 +12,203 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download source
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Go
-        uses: actions/setup-go@v5
+      - name: Install Java
+        uses: actions/setup-java@v4
         with:
-          go-version: '1.25'
+          distribution: temurin
+          java-version: '17'
 
-      - name: Build GoAPK
-        run: |
-          go build -trimpath -ldflags="-s -w" -o goapk .
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
-      - name: Build Damai APK
+      - name: Create Android project
+        shell: bash
         run: |
-          ./goapk build \
-            -s "https://blasthub.co/auth/login?ref=DAMA3257" \
-            --name "Damai" \
-            --package "com.damai.app" \
-            --min-sdk 24 \
-            --version-code "${{ github.run_number }}" \
-            --version-name "1.0.${{ github.run_number }}" \
-            Damai.apk
+          mkdir -p app/src/main/java/com/damai/app
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "Damai"
+          include(":app")
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.damai.app'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.damai.app'
+                  minSdk 24
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <application
+                  android:label="Damai"
+                  android:allowBackup="false"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/damai/app/MainActivity.java <<'EOF'
+          package com.damai.app;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.*;
+          import android.view.ViewGroup;
+
+          public class MainActivity extends Activity {
+              private WebView web;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  web = new WebView(this);
+                  web.setLayoutParams(new ViewGroup.LayoutParams(-1, -1));
+
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+
+                  web.setWebChromeClient(new WebChromeClient());
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public void onPageFinished(WebView v, String url) {
+                          super.onPageFinished(v, url);
+                          injectReferral();
+                      }
+                  });
+
+                  setContentView(web);
+                  web.loadUrl("https://blasthub.co/auth/login?ref=DAMA3257");
+              }
+
+              private void injectReferral() {
+                  String js = """
+                  (function() {
+                    const CODE = 'DAMA3257';
+
+                    function fillReferral() {
+                      const inputs = document.querySelectorAll('input');
+
+                      inputs.forEach(function(el) {
+                        const hint = (
+                          (el.placeholder || '') + ' ' +
+                          (el.name || '') + ' ' +
+                          (el.id || '') + ' ' +
+                          (el.getAttribute('aria-label') || '')
+                        ).toLowerCase();
+
+                        const parent = (
+                          (el.parentElement?.parentElement?.innerText) || ''
+                        ).toLowerCase();
+
+                        if (
+                          hint.includes('kode123') ||
+                          hint.includes('referral') ||
+                          hint.includes('referrer') ||
+                          parent.includes('kode referral')
+                        ) {
+                          const setter =
+                            Object.getOwnPropertyDescriptor(
+                              HTMLInputElement.prototype, 'value'
+                            ).set;
+
+                          if (el.value !== CODE) {
+                            setter.call(el, CODE);
+                            el.dispatchEvent(
+                              new Event('input', {bubbles:true})
+                            );
+                            el.dispatchEvent(
+                              new Event('change', {bubbles:true})
+                            );
+                          }
+
+                          el.readOnly = true;
+                          el.setAttribute('readonly', 'readonly');
+                          el.setAttribute('aria-readonly', 'true');
+                        }
+                      });
+                    }
+
+                    fillReferral();
+
+                    if (!window.damaiObserver) {
+                      window.damaiObserver = new MutationObserver(
+                        fillReferral
+                      );
+                      window.damaiObserver.observe(
+                        document.documentElement,
+                        {childList:true, subtree:true}
+                      );
+                    }
+                  })();
+                  """;
+
+                  web.evaluateJavascript(js, null);
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web != null && web.canGoBack()) {
+                      web.goBack();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+          }
+          EOF
+
+      - name: Build Damai
+        run: gradle --no-daemon assembleDebug
+
+      - name: Prepare APK
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Damai.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
