@@ -1,8 +1,11 @@
 
-name: Build Damai APK
+name: Build BlastHub APK
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -26,10 +29,13 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Install Python Pillow
+        run: pip install pillow
+
       - name: Create Android Project
         shell: bash
         run: |
-          mkdir -p app/src/main/java/com/damai/app
+          mkdir -p app/src/main/java/com/blasthub/app
 
           cat > settings.gradle <<'EOF'
           pluginManagement {
@@ -46,7 +52,7 @@ jobs:
                   mavenCentral()
               }
           }
-          rootProject.name = "Damai"
+          rootProject.name = "BlastHub"
           include(":app")
           EOF
 
@@ -62,30 +68,86 @@ jobs:
           }
 
           android {
-              namespace 'com.damai.app'
+              namespace 'com.blasthub.app'
               compileSdk 35
 
-              compileOptions {
-                  sourceCompatibility JavaVersion.VERSION_17
-                  targetCompatibility JavaVersion.VERSION_17
-              }
-
               defaultConfig {
-                  applicationId 'com.damai.app'
+                  applicationId 'com.blasthub.app'
                   minSdk 24
                   targetSdk 35
                   versionCode 1
                   versionName '1.0'
               }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
           }
           EOF
+
+      - name: Create BlastHub Icon
+        run: |
+          python - <<'PY'
+          from PIL import Image, ImageDraw, ImageFont
+          import os
+
+          font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+
+          for folder, size in [
+              ("mdpi", 48),
+              ("hdpi", 72),
+              ("xhdpi", 96),
+              ("xxhdpi", 144),
+              ("xxxhdpi", 192)
+          ]:
+              path = f"app/src/main/res/mipmap-{folder}"
+              os.makedirs(path, exist_ok=True)
+
+              img = Image.new("RGBA", (size, size), (15, 15, 18, 255))
+              draw = ImageDraw.Draw(img)
+
+              margin = int(size * 0.04)
+              draw.rounded_rectangle(
+                  (margin, margin, size-margin, size-margin),
+                  radius=int(size * 0.22),
+                  outline=(255, 125, 0, 255),
+                  width=max(2, size // 30)
+              )
+
+              font = ImageFont.truetype(font_path, int(size * 0.67))
+              bbox = draw.textbbox((0, 0), "B", font=font)
+              w = bbox[2] - bbox[0]
+              h = bbox[3] - bbox[1]
+
+              draw.text(
+                  ((size-w)/2, (size-h)/2-bbox[1]),
+                  "B",
+                  font=font,
+                  fill=(255, 255, 255, 255)
+              )
+
+              draw.line(
+                  (int(size*.16), int(size*.76),
+                   int(size*.38), int(size*.76)),
+                  fill=(255, 125, 0, 255),
+                  width=max(2, size//13)
+              )
+
+              img.save(f"{path}/ic_launcher.png")
+          PY
+
+      - name: Create Android Manifest
+        run: |
+          mkdir -p app/src/main
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET"/>
 
               <application
-                  android:label="Damai"
+                  android:label="BlastHub"
+                  android:icon="@mipmap/ic_launcher"
                   android:allowBackup="false"
                   android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
@@ -104,8 +166,10 @@ jobs:
           </manifest>
           EOF
 
-          cat > app/src/main/java/com/damai/app/MainActivity.java <<'EOF'
-          package com.damai.app;
+      - name: Create WebView Application
+        run: |
+          cat > app/src/main/java/com/blasthub/app/MainActivity.java <<'EOF'
+          package com.blasthub.app;
 
           import android.app.Activity;
           import android.os.Bundle;
@@ -117,10 +181,11 @@ jobs:
               private WebView web;
 
               @Override
-              protected void onCreate(Bundle b) {
-                  super.onCreate(b);
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
 
                   web = new WebView(this);
+
                   web.setLayoutParams(
                       new ViewGroup.LayoutParams(-1, -1)
                   );
@@ -133,9 +198,7 @@ jobs:
 
                   web.setWebViewClient(new WebViewClient() {
                       @Override
-                      public void onPageFinished(
-                          WebView view, String url
-                      ) {
+                      public void onPageFinished(WebView view, String url) {
                           super.onPageFinished(view, url);
                           injectReferral();
                       }
@@ -164,39 +227,53 @@ jobs:
                           (el.getAttribute('aria-label') || '')
                         ).toLowerCase();
 
-                        const parent = (
-                          el.parentElement?.parentElement?.innerText || ''
-                        ).toLowerCase();
+                        const labelText = Array.from(el.labels || [])
+                          .map(label =>
+                            label.innerText || label.textContent || ''
+                          )
+                          .join(' ')
+                          .toLowerCase();
+
+                        const labelledBy = (
+                          el.getAttribute('aria-labelledby') || ''
+                        )
+                          .split(/\\s+/)
+                          .map(id =>
+                            document.getElementById(id)?.innerText || ''
+                          )
+                          .join(' ')
+                          .toLowerCase();
+
+                        const info =
+                          hint + ' ' + labelText + ' ' + labelledBy;
 
                         const isReferral =
-                          hint.includes('referral') ||
-                          hint.includes('referrer') ||
-                          hint.includes('reference') ||
-                          hint.includes('kode referensi') ||
-                          hint.includes('kode referral') ||
-                          parent.includes('kode referral') ||
-                          parent.includes('kode referensi');
+                          info.includes('referral') ||
+                          info.includes('referrer') ||
+                          info.includes('reference') ||
+                          info.includes('referensi');
 
-                        if (isReferral) {
-                          const setter =
-                            Object.getOwnPropertyDescriptor(
-                              HTMLInputElement.prototype,
-                              'value'
-                            ).set;
+                        if (!isReferral) return;
 
-                          if (el.value !== CODE) {
-                            setter.call(el, CODE);
-                            el.dispatchEvent(
-                              new Event('input', {bubbles:true})
-                            );
-                            el.dispatchEvent(
-                              new Event('change', {bubbles:true})
-                            );
-                          }
+                        const descriptor =
+                          Object.getOwnPropertyDescriptor(
+                            HTMLInputElement.prototype, 'value'
+                          );
 
-                          el.readOnly = true;
-                          el.setAttribute('readonly', 'readonly');
+                        if (el.value !== CODE) {
+                          descriptor.set.call(el, CODE);
+
+                          el.dispatchEvent(
+                            new Event('input', {bubbles:true})
+                          );
+
+                          el.dispatchEvent(
+                            new Event('change', {bubbles:true})
+                          );
                         }
+
+                        el.readOnly = true;
+                        el.setAttribute('readonly', 'readonly');
                       });
                     }
 
@@ -229,17 +306,17 @@ jobs:
           }
           EOF
 
-      - name: Build Damai APK
+      - name: Build BlastHub APK
         run: gradle --no-daemon assembleDebug
 
       - name: Rename APK
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk Damai.apk
+          cp app/build/outputs/apk/debug/app-debug.apk BlastHub.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Damai-APK
-          path: Damai.apk
+          name: BlastHub-APK
+          path: BlastHub.apk
           if-no-files-found: error
           retention-days: 30
