@@ -263,32 +263,7 @@ jobs:
                         if (el.value !== CODE) {
                           descriptor.set.call(el, CODE);
 
-                          el.dispatchEvent(
-                            new Event('input', {bubbles:true})
-                          );
-
-                          el.dispatchEvent(
-                            new Event('change', {bubbles:true})
-                          );
-                        }
-
-                        el.readOnly = true;
-                        el.setAttribute('readonly', 'readonly');
-                      });
-                    }
-
-                    fillReferral();
-
-                    if (!window.damaiObserver) {
-                      window.damaiObserver = new MutationObserver(
-                        fillReferral
-                      );
-
-                      window.damaiObserver.observe(
-                        document.documentElement,
-                        {childList:true, subtree:true}
-                      );
-                    }
+                          el.dispatchEvent
                   })();
                   """;
 
