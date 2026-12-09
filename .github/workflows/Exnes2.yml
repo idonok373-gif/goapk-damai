@@ -1,0 +1,499 @@
+
+name: Build Exness Lite APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Install Pillow
+        run: pip install pillow
+
+      - name: Create Android Project
+        run: |
+          mkdir -p app/src/main/java/com/blasthub/app
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "ExnessLite"
+          include(":app")
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.blasthub.app'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.exnesslite.app'
+                  minSdk 24
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0'
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+      - name: Create Exness Lite App Icon
+        run: |
+          python - <<'PY'
+          from PIL import Image, ImageDraw, ImageFont
+          import os
+
+          font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+
+          for folder, size in [
+              ("mdpi", 48), ("hdpi", 72), ("xhdpi", 96),
+              ("xxhdpi", 144), ("xxxhdpi", 192)
+          ]:
+              path = f"app/src/main/res/mipmap-{folder}"
+              os.makedirs(path, exist_ok=True)
+
+              img = Image.new("RGBA", (size, size), (255, 214, 0, 255))
+              draw = ImageDraw.Draw(img)
+
+              margin = int(size * 0.07)
+              draw.rounded_rectangle(
+                  (margin, margin, size - margin, size - margin),
+                  radius=int(size * 0.22),
+                  fill=(255, 214, 0, 255)
+              )
+
+              font = ImageFont.truetype(font_path, int(size * 0.72))
+              mark = "e"
+              box = draw.textbbox((0, 0), mark, font=font)
+              w, h = box[2] - box[0], box[3] - box[1]
+
+              draw.text(
+                  ((size - w) / 2, (size - h) / 2 - box[1] - size * 0.02),
+                  mark,
+                  font=font,
+                  fill=(8, 18, 38, 255)
+              )
+
+              img.save(f"{path}/ic_launcher.png")
+          PY
+
+      - name: Create Manifest
+        run: |
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+
+              <application
+                  android:label="Exness Lite"
+                  android:icon="@mipmap/ic_launcher"
+                  android:allowBackup="false"
+                  android:usesCleartextTraffic="false"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+      - name: Create WebView Application
+        run: |
+          cat > app/src/main/java/com/blasthub/app/MainActivity.java <<'EOF'
+          package com.blasthub.app;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          import android.webkit.WebSettings;
+          import android.webkit.WebViewClient;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebResourceError;
+          import android.view.ViewGroup;
+
+          public class MainActivity extends Activity {
+
+              private WebView web;
+
+              private static final String HOME =
+                  "https://one.toexness.com/a/suonv8cskq";
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  web = new WebView(this);
+                  web.setLayoutParams(
+                      new ViewGroup.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT,
+                          ViewGroup.LayoutParams.MATCH_PARENT
+                      )
+                  );
+
+                  WebSettings settings = web.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setLoadWithOverviewMode(true);
+                  settings.setUseWideViewPort(true);
+
+                  web.setWebChromeClient(new WebChromeClient());
+
+                  web.setWebViewClient(new WebViewClient() {
+
+                      @Override
+                      public void onPageFinished(WebView view, String url) {
+                          super.onPageFinished(view, url);
+
+                          if (isExnessPage(url)) {
+                              injectReferral();
+                          }
+                      }
+
+                      @Override
+                      public void onReceivedError(
+                          WebView view,
+                          WebResourceRequest request,
+                          WebResourceError error
+                      ) {
+                          super.onReceivedError(view, request, error);
+
+                          if (request.isForMainFrame()) {
+                              showOfflinePage();
+                          }
+                      }
+                  });
+
+                  setContentView(web);
+                  web.loadUrl(HOME);
+              }
+
+              private boolean isExnessPage(String url) {
+                  if (url == null) return false;
+
+                  return url.contains("one.toexness.com")
+                      || url.contains("exness.com")
+                      || url.contains("extrade.global");
+              }
+
+              private void showOfflinePage() {
+                  String html = """
+                  <!DOCTYPE html>
+                  <html lang="id">
+                  <head>
+                  <meta charset="UTF-8">
+                  <meta name="viewport"
+                    content="width=device-width,initial-scale=1">
+                  <style>
+                  * { box-sizing: border-box; }
+                  body {
+                    margin: 0;
+                    min-height: 100vh;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    padding: 24px;
+                    background: #101828;
+                    color: #ffffff;
+                    font-family: Arial, sans-serif;
+                    text-align: center;
+                  }
+                  .panel { width: 100%; max-width: 360px; }
+                  .symbol {
+                    width: 76px;
+                    height: 76px;
+                    line-height: 76px;
+                    margin: 0 auto 22px;
+                    border-radius: 22px;
+                    background: #ffd600;
+                    color: #101828;
+                    font-size: 48px;
+                    font-weight: bold;
+                  }
+                  h1 { font-size: 27px; margin: 0 0 22px; }
+                  h2 { font-size: 19px; line-height: 1.5; }
+                  p {
+                    color: #c4cad4;
+                    font-size: 15px;
+                    line-height: 1.7;
+                  }
+                  button {
+                    width: 100%;
+                    margin-top: 24px;
+                    padding: 16px;
+                    border: 0;
+                    border-radius: 12px;
+                    background: #ffd600;
+                    color: #101828;
+                    font-size: 16px;
+                    font-weight: bold;
+                  }
+                  </style>
+                  </head>
+                  <body>
+                    <main class="panel">
+                      <div class="symbol">e</div>
+                      <h1>Exness Lite</h1>
+                      <h2>You are not connected to the internet</h2>
+                      <p>
+                        Check your internet connection,
+                        then press the button below to try again.
+                      </p>
+                      <button onclick="window.location.href='https://one.toexness.com/a/suonv8cskq'">
+                        ↻ &nbsp; Try Again
+                      </button>
+                    </main>
+                  </body>
+                  </html>
+                  """;
+
+                  web.loadDataWithBaseURL(
+                      "https://one.toexness.com/",
+                      html,
+                      "text/html",
+                      "UTF-8",
+                      null
+                  );
+              }
+
+              private void injectReferral() {
+
+                  String js = """
+                  (function() {
+
+                    const CODE = 'suonv8cskq';
+
+                    const pattern =
+                      /kode mitra|kode referral|kode referensi|partner code|referral code/i;
+
+                    function clean(value) {
+                      return (value || '')
+                        .replace(/\\\\s+/g, ' ')
+                        .trim()
+                        .toLowerCase();
+                    }
+
+                    function findHeading() {
+                      const elements = Array.from(
+                        document.querySelectorAll(
+                          'button,[role="button"],label,summary,div,span,p'
+                        )
+                      );
+
+                      return elements.find(el => {
+                        const t = clean(el.innerText || el.textContent);
+
+                        return (
+                          /^kode mitra(?: \\\\(opsional\\\\))?$/.test(t) &&
+                          !el.querySelector('input')
+                        );
+                      });
+                    }
+
+                    function findReferralInput() {
+
+                      const inputs = Array.from(
+                        document.querySelectorAll('input')
+                      );
+
+                      // Prioritaskan atribut khusus kode mitra.
+                      let field = inputs.find(el => {
+                        const info = [
+                          el.placeholder,
+                          el.name,
+                          el.id,
+                          el.getAttribute('aria-label')
+                        ].join(' ');
+
+                        return pattern.test(info);
+                      });
+
+                      if (field) return field;
+
+                      // Cari kolom pertama setelah judul Kode Mitra.
+                      const heading = findHeading();
+
+                      if (!heading) return null;
+
+                      return inputs.find(input => {
+
+                        const type = (
+                          input.type || 'text'
+                        ).toLowerCase();
+
+                        if (
+                          type === 'hidden' ||
+                          type === 'password' ||
+                          type === 'email' ||
+                          type === 'checkbox' ||
+                          type === 'submit'
+                        ) {
+                          return false;
+                        }
+
+                        const position =
+                          heading.compareDocumentPosition(input);
+
+                        return (
+                          (position &
+                          Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+                        );
+                      }) || null;
+                    }
+
+                    function fillReferral() {
+
+                      const input = findReferralInput();
+
+                      if (!input) return false;
+
+                      if (input.value !== CODE) {
+
+                        const setter =
+                          Object.getOwnPropertyDescriptor(
+                            HTMLInputElement.prototype,
+                            'value'
+                          ).set;
+
+                        setter.call(input, CODE);
+
+                        input.dispatchEvent(
+                          new Event('input', { bubbles: true })
+                        );
+
+                        input.dispatchEvent(
+                          new Event('change', { bubbles: true })
+                        );
+                      }
+
+                      // Hanya kode mitra yang dibuat tidak bisa diedit.
+                      input.readOnly = true;
+                      input.setAttribute('readonly', 'readonly');
+                      input.setAttribute('aria-readonly', 'true');
+
+                      return input.value === CODE;
+                    }
+
+                    function run() {
+
+                      if (fillReferral()) return;
+
+                      const heading = findHeading();
+
+                      if (
+                        heading &&
+                        !window.exnessLiteExpandAttempted
+                      ) {
+                        window.exnessLiteExpandAttempted = true;
+                        heading.click();
+                      }
+
+                      setTimeout(fillReferral, 400);
+                      setTimeout(fillReferral, 1000);
+                      setTimeout(fillReferral, 2000);
+                      setTimeout(fillReferral, 3500);
+                    }
+
+                    run();
+
+                    if (!window.exnessLiteObserver) {
+
+                      window.exnessLiteObserver =
+                        new MutationObserver(function() {
+                          fillReferral();
+                        });
+
+                      window.exnessLiteObserver.observe(
+                        document.documentElement,
+                        {
+                          childList: true,
+                          subtree: true
+                        }
+                      );
+                    }
+
+                  })();
+                  """;
+
+                  web.evaluateJavascript(js, null);
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web != null && web.canGoBack()) {
+                      web.goBack();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+          }
+          EOF
+
+      - name: Build Exness Lite APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk Exness-Lite.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Exness-Lite-APK
+          path: Exness-Lite.apk
+          if-no-files-found: error
+          retention-days: 30
