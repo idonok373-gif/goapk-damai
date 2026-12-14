@@ -1,0 +1,612 @@
+
+name: Build Stockity Trading APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Install Pillow
+        run: pip install pillow
+
+      - name: Create Android Project
+        run: |
+          mkdir -p app/src/main/java/com/stockitytrading/app
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+
+          rootProject.name = "StockityTrading"
+          include(":app")
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.stockitytrading.app'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.stockitytrading.app'
+                  minSdk 24
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0'
+              }
+
+              signingConfigs {
+                  release {
+                      storeFile file(System.getenv("SIGNING_KEYSTORE_PATH"))
+                      storePassword System.getenv("SIGNING_STORE_PASSWORD")
+                      keyAlias System.getenv("SIGNING_KEY_ALIAS")
+                      keyPassword System.getenv("SIGNING_KEY_PASSWORD")
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                      minifyEnabled false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+      - name: Decode Release Keystore
+        env:
+          KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
+        run: |
+          if [ -z "$KEY_BASE64" ]; then
+            echo "ERROR: SIGNING_KEY_BASE64 is missing"
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/signing"
+
+          echo "$KEY_BASE64" | base64 --decode \
+            > "$RUNNER_TEMP/signing/exness-release.jks"
+
+          if [ ! -s "$RUNNER_TEMP/signing/exness-release.jks" ]; then
+            echo "ERROR: Invalid keystore"
+            exit 1
+          fi
+
+          echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/signing/exness-release.jks" >> "$GITHUB_ENV"
+
+          echo "Keystore prepared successfully"
+
+      - name: Verify Keystore
+        env:
+          STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+        run: |
+          keytool -list \
+            -keystore "$RUNNER_TEMP/signing/exness-release.jks" \
+            -storepass "$STORE_PASSWORD" \
+            -alias "$KEY_ALIAS"
+
+      - name: Create Stockity App Icon
+        run: |
+          python - <<'PY'
+          from PIL import Image, ImageDraw
+          import os
+
+          for folder, size in [
+              ("mdpi",48),
+              ("hdpi",72),
+              ("xhdpi",96),
+              ("xxhdpi",144),
+              ("xxxhdpi",192)
+          ]:
+              path = f"app/src/main/res/mipmap-{folder}"
+              os.makedirs(path, exist_ok=True)
+
+              img = Image.new(
+                  "RGBA",
+                  (size,size),
+                  (8,17,40,255)
+              )
+
+              d = ImageDraw.Draw(img)
+
+              margin = int(size * 0.06)
+
+              d.rectangle(
+                  (margin,margin,size-margin,size-margin),
+                  fill=(16,30,62,255),
+                  outline=(48,125,245,255),
+                  width=max(1,size//35)
+              )
+
+              # Blue trading chart
+              points = [
+                  (size*.22,size*.65),
+                  (size*.39,size*.49),
+                  (size*.53,size*.56),
+                  (size*.76,size*.28)
+              ]
+
+              d.line(
+                  points,
+                  fill=(66,153,255,255),
+                  width=max(2,size//12),
+                  joint="curve"
+              )
+
+              # Chart points
+              for x,y in points:
+                  r = max(2,int(size*.035))
+                  d.ellipse(
+                      (x-r,y-r,x+r,y+r),
+                      fill=(255,255,255,255)
+                  )
+
+              img.save(f"{path}/ic_launcher.png")
+          PY
+
+      - name: Create Manifest
+        run: |
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET"/>
+
+              <application
+                  android:label="Stockity Trading"
+                  android:icon="@mipmap/ic_launcher"
+                  android:allowBackup="false"
+                  android:usesCleartextTraffic="false"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+
+                  </activity>
+
+              </application>
+          </manifest>
+          EOF
+
+      - name: Create WebView Application
+        run: |
+          cat > app/src/main/java/com/stockitytrading/app/MainActivity.java <<'EOF'
+          package com.stockitytrading.app;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.webkit.*;
+          import android.view.ViewGroup;
+
+          public class MainActivity extends Activity {
+
+              private WebView web;
+
+              private ValueCallback<Uri[]> filePathCallback;
+
+              private static final int FILE_CHOOSER_REQUEST = 1001;
+
+              private static final String HOME =
+                  "https://stockity-r3.com?a=b7933e9db975&t=0";
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  web = new WebView(this);
+
+                  web.setLayoutParams(
+                      new ViewGroup.LayoutParams(-1,-1)
+                  );
+
+                  WebSettings settings = web.getSettings();
+
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setAllowFileAccess(true);
+                  settings.setJavaScriptCanOpenWindowsAutomatically(true);
+
+                  web.setWebChromeClient(new WebChromeClient() {
+
+                      @Override
+                      public boolean onShowFileChooser(
+                          WebView view,
+                          ValueCallback<Uri[]> callback,
+                          FileChooserParams params
+                      ) {
+
+                          if (filePathCallback != null) {
+                              filePathCallback.onReceiveValue(null);
+                          }
+
+                          filePathCallback = callback;
+
+                          try {
+                              Intent intent = params.createIntent();
+
+                              startActivityForResult(
+                                  intent,
+                                  FILE_CHOOSER_REQUEST
+                              );
+
+                              return true;
+
+                          } catch (Exception e) {
+
+                              filePathCallback = null;
+                              return false;
+                          }
+                      }
+                  });
+
+                  web.setWebViewClient(new WebViewClient() {
+
+                      @Override
+                      public boolean shouldOverrideUrlLoading(
+                          WebView view,
+                          WebResourceRequest request
+                      ) {
+                          return false;
+                      }
+
+                      @Override
+                      public void onReceivedError(
+                          WebView view,
+                          WebResourceRequest request,
+                          WebResourceError error
+                      ) {
+                          super.onReceivedError(view,request,error);
+
+                          if (request.isForMainFrame()) {
+                              showOfflinePage();
+                          }
+                      }
+                  });
+
+                  setContentView(web);
+
+                  web.loadUrl(HOME);
+              }
+
+              @Override
+              protected void onActivityResult(
+                  int requestCode,
+                  int resultCode,
+                  Intent data
+              ) {
+                  super.onActivityResult(
+                      requestCode,
+                      resultCode,
+                      data
+                  );
+
+                  if (requestCode == FILE_CHOOSER_REQUEST) {
+
+                      if (filePathCallback != null) {
+
+                          Uri[] results = null;
+
+                          if (resultCode == RESULT_OK && data != null) {
+                              results =
+                                  WebChromeClient.FileChooserParams.parseResult(
+                                      resultCode,
+                                      data
+                                  );
+                          }
+
+                          filePathCallback.onReceiveValue(results);
+                          filePathCallback = null;
+                      }
+                  }
+              }
+
+              private void showOfflinePage() {
+
+                  String html = """
+                  <!DOCTYPE html>
+                  <html lang="en">
+
+                  <head>
+
+                  <meta charset="UTF-8">
+
+                  <meta name="viewport"
+                    content="width=device-width,initial-scale=1">
+
+                  <title>Stockity Trading</title>
+
+                  <style>
+
+                  * {
+                    box-sizing:border-box;
+                  }
+
+                  body {
+                    margin:0;
+                    min-height:100vh;
+                    display:flex;
+                    align-items:center;
+                    justify-content:center;
+                    padding:22px;
+                    background:#080F20;
+                    color:#FFFFFF;
+                    font-family:Arial,sans-serif;
+                  }
+
+                  .card {
+                    width:100%;
+                    max-width:370px;
+                    padding:30px 25px;
+                    text-align:left;
+                    background:#111D37;
+                    border:1px solid #263B64;
+                    border-radius:17px;
+                    box-shadow:0 18px 45px rgba(0,0,0,.45);
+                  }
+
+                  .top {
+                    display:flex;
+                    align-items:center;
+                    gap:13px;
+                    margin-bottom:29px;
+                  }
+
+                  .logo {
+                    width:55px;
+                    height:55px;
+                    display:flex;
+                    align-items:center;
+                    justify-content:center;
+                    background:#1B315C;
+                    border:1px solid #398BFF;
+                    border-radius:10px;
+                    color:#55A0FF;
+                    font-size:32px;
+                    font-weight:bold;
+                  }
+
+                  .brand {
+                    font-size:20px;
+                    font-weight:bold;
+                  }
+
+                  .sub {
+                    font-size:11px;
+                    color:#8CA7D5;
+                    margin-top:5px;
+                  }
+
+                  .status {
+                    display:inline-block;
+                    padding:7px 12px;
+                    border-radius:6px;
+                    background:#253B60;
+                    color:#83B7FF;
+                    font-size:10px;
+                    letter-spacing:1px;
+                    margin-bottom:20px;
+                  }
+
+                  h2 {
+                    font-size:23px;
+                    margin:0 0 12px;
+                  }
+
+                  p {
+                    color:#A7B5CF;
+                    font-size:14px;
+                    line-height:1.8;
+                    margin:0;
+                  }
+
+                  .line {
+                    height:1px;
+                    background:#263B64;
+                    margin:23px 0;
+                  }
+
+                  button {
+                    width:100%;
+                    padding:16px;
+                    border:0;
+                    border-radius:9px;
+                    background:#398BFF;
+                    color:#FFFFFF;
+                    font-size:15px;
+                    font-weight:bold;
+                    cursor:pointer;
+                  }
+
+                  button:active {
+                    opacity:.75;
+                  }
+
+                  .footer {
+                    margin-top:19px;
+                    text-align:center;
+                    color:#7286A9;
+                    font-size:11px;
+                  }
+
+                  </style>
+                  </head>
+
+                  <body>
+
+                  <main class="card">
+
+                    <div class="top">
+
+                      <div class="logo">↗</div>
+
+                      <div>
+                        <div class="brand">
+                          Stockity Trading
+                        </div>
+
+                        <div class="sub">
+                          ONLINE TRADING PLATFORM
+                        </div>
+                      </div>
+
+                    </div>
+
+                    <div class="status">
+                      CONNECTION ERROR
+                    </div>
+
+                    <h2>You're Offline</h2>
+
+                    <p>
+                      We couldn't connect to the website.
+                      Please check your internet connection
+                      and try again.
+                    </p>
+
+                    <div class="line"></div>
+
+                    <button onclick="window.location.href='https://stockity-r3.com?a=b7933e9db975&t=0'">
+                      ↻ &nbsp; Refresh Connection
+                    </button>
+
+                    <div class="footer">
+                      Please reconnect to continue.
+                    </div>
+
+                  </main>
+
+                  </body>
+                  </html>
+                  """;
+
+                  web.loadDataWithBaseURL(
+                      "https://stockity-r3.com/",
+                      html,
+                      "text/html",
+                      "UTF-8",
+                      null
+                  );
+              }
+
+              @Override
+              public void onBackPressed() {
+
+                  if (web != null && web.canGoBack()) {
+                      web.goBack();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+
+              @Override
+              protected void onDestroy() {
+
+                  if (filePathCallback != null) {
+                      filePathCallback.onReceiveValue(null);
+                      filePathCallback = null;
+                  }
+
+                  if (web != null) {
+                      web.destroy();
+                      web = null;
+                  }
+
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+      - name: Build Stockity Trading APK
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          gradle --no-daemon assembleDebug assembleRelease
+
+      - name: Rename APK
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Stockity-Trading-Debug.apk
+
+          cp app/build/outputs/apk/release/app-release.apk Stockity-Trading-Release.apk
+
+      - name: Verify Release APK Signature
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" \
+            -name apksigner -type f | sort -V | tail -n 1)
+
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found"
+            exit 1
+          fi
+
+          "$APKSIGNER" verify --verbose Stockity-Trading-Release.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stockity-Trading-APK
+          path: |
+            Stockity-Trading-Release.apk
+            Stockity-Trading-Debug.apk
+          if-no-files-found: error
+          retention-days: 30
