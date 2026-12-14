@@ -1,6 +1,4 @@
-
 name: Build BlastHub APK
-
 on:
   workflow_dispatch:
   push:
